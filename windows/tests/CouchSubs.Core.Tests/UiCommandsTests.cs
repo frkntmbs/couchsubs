@@ -35,6 +35,15 @@ public class UiCommandsTests
                 Assert.True(expected == function(text), $"{name}(\"{text}\"): {function(text) ?? "null"} ≠ {expected ?? "null"}");
             }
         }
+        // Kendi ek alanda harita (#1385): okunan yazı haritanın yazısıysa ikiz kutu çizilmez.
+        var maps = fixture.RootElement.GetProperty("isMapScreen").EnumerateArray().ToList();
+        Assert.True(maps.Count >= 5);
+        foreach (var item in maps)
+        {
+            var paragraphs = item.GetProperty("paragraphs").EnumerateArray().Select(p => p.GetString()!).ToList();
+            Assert.True(item.GetProperty("expected").GetBoolean() == UiCommands.IsMapScreen(paragraphs),
+                $"IsMapScreen({string.Join(" | ", paragraphs)})");
+        }
     }
 
     /// <summary>

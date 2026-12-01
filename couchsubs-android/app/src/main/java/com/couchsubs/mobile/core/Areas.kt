@@ -1083,6 +1083,9 @@ class RegionWatcher(
         /** Satır bundan fazla yana kaydıysa (kareye oranla) eski yanına yazma/ikiz ölçüleri taşınmaz, satır örtülür. */
         const val ROW_PAINT_SHIFT = 0.02
 
+        /** Haritanın yazısı okunduktan sonra kendi alanlar bu kadar süre harita sayılır ([mapText]; ms). */
+        const val MAP_TEXT_HOLD_MS = 3000L
+
         /**
          * Satır başına sabit çizim kipi (#1365 beta.105, #1364'ün satır farkının devamı): kip her okumada boş alana bakılarak
          * yeniden seçiliyordu; aynı satır art arda okumalarda örtü, yan ya da ikiz oluyordu (bir oturumda 237 yan, 139 örtü,
@@ -1453,14 +1456,14 @@ class RegionWatcher(
 
     /**
      * Satır farkında yeni beliren satır: çevirisi önbellekte (oturum terimi ya da arayüz sözlüğü) varsa hemen çizilir;
-     * yoksa null (okuma doğrulanınca çevrilir). Arayüz sözlüğü yalnız otomatik ekran yazısında ([Candidate.auto];
-     * [translateAuto] gibi; Mac'te `translatesUiCommands`).
+     * yoksa null (okuma doğrulanınca çevrilir). Arayüz sözlüğü otomatik ekran yazısında ([Candidate.auto]; [translateAuto]
+     * gibi) ve İngilizceden Türkçeye kendi alanlarda ([translatesUiCommands], #1606; Mac ve Windows gibi).
      */
     private fun freshRow(block: Block, style: TextStyleSampler.Style?, text: String, auto: Boolean): ScreenTranslation.Item? {
         if (text.contains(ButtonIcons.MARKER)) return null
         val core = text.trim()
         var translation = synchronized(sessionTerms) { sessionTerms[core] }
-            ?: (if (auto) UiCommands.translateLabelLoosely(core) else null) ?: return null
+            ?: (if (auto || translatesUiCommands) UiCommands.translateLabelLoosely(core) else null) ?: return null
         if (style?.look?.upper == true) translation = TextStyleSampler.upper(translation)
         return ScreenTranslation.Item(core, translation, block.box, block.lineHeight, surface = style?.surface, look = style?.look,
             rows = maxOf(1, block.rows), paint = block.paint)
@@ -1500,6 +1503,22 @@ class RegionWatcher(
          */
         val mission: Boolean = false,
     )
+
+    /**
+     * Kullanıcının kendi alanında harita (#1385): okunan yazı haritanın yazısıysa ([UiCommands.isMapScreen]) ya da son
+     * [MAP_TEXT_HOLD_MS] içinde bir alan haritanın yazısını okuduysa true; ikiz kutu çizilmez, satırın yeri örtülür. Otomatik
+     * alanın harita düzenini ([ExtraArea.map]) bulan dedektör kendi alanlar için yok (otomatik ekran yazısı kapalıyken hiç
+     * çalışmıyor). Mac/iPhone (RegionWatcher.mapText) ve Windows (MapText) aynı.
+     */
+    internal fun mapText(paragraphs: List<String>): Boolean {
+        val now = clock()
+        if (UiCommands.isMapScreen(paragraphs)) {
+            mapTextAt = now
+            return true
+        }
+        val at = mapTextAt ?: return false
+        return now - at <= MAP_TEXT_HOLD_MS
+    }
 
     /** Satırın bir kez seçilen çizim kipi ve o andaki ölçüleri ([steadyPaints]). */
     internal data class RowPaint(val mode: String, val paint: TextPaint, val box: TextBox)
@@ -1589,6 +1608,14 @@ class RegionWatcher(
     @Volatile var packLookup: ((String) -> PackMatch?)? = null
     /** Hedef dil Türkçe: yüksek güvenle Türkçe olan parça çevrilmez, aslı sayılır (#289). */
     @Volatile var skipsTurkish = true
+    /**
+     * İngilizceden Türkçeye: kullanıcının kendi alanındaki tuş çubuğu da arayüz sözlüğünden ([UiCommands.translate]) pakete
+     * ve motora gitmeden çevrilir (#1606: "SCRUB" → "Ezik...", "LEAVE" → "Defolun."). Mac/iPhone translatesUiCommands,
+     * Windows TranslatesUiCommands.
+     */
+    @Volatile var translatesUiCommands = false
+    /** Bir alanın haritanın yazısını son okuduğu an ([mapText]). */
+    @Volatile private var mapTextAt: Long? = null
     /**
      * Yazı kararlı mı diye bir tur beklenirken çevirisi şimdiden istensin ([prefetchWork]'te): doğrulanınca çoğu zaman
      * hazırdır (gecikme çevirmenin süresi kadar kısalır; yazı belirirken okunan ara hâller de çevrilebildiği için biraz
@@ -2100,14 +2127,16 @@ class RegionWatcher(
             candidate = timing.measure(STAGE_PAINT) { styled(plain, text, area.region, crop.frame, crop.color, modes = true,
                 kind = ScreenTextKind.of(area), screen = crop.screen, screenColor = crop.screenColor, beside = writesBeside) }
         }
-        // Satırın çizim kipi bir kez seçilir ([steadyPaints]); harita düzeninde ikiz kutu yok.
+        // Satırın çizim kipi bir kez seçilir ([steadyPaints]); harita düzeninde ikiz kutu yok. Kullanıcının kendi alanında da
+        // (#1385): harita, okunan yazıdan anlaşılır ([mapText]).
+        val map = area.map || (!area.auto && mapText(candidate.paragraphs))
         candidate.blocks?.let { blocks ->
             val steady = synchronized(rowPaints) {
-                steadyPaints(blocks, blockTexts(candidate).map { it.second }, rowPaints, area.map, !writesBeside)
+                steadyPaints(blocks, blockTexts(candidate).map { it.second }, rowPaints, map, !writesBeside)
             }
             val kept = blocks.zip(steady).count { (a, b) -> a.paint?.mode != b.paint?.mode }
             candidate = candidate.copy(blocks = steady)
-            if (kept > 0) onLog?.invoke("ek alan ${area.name}: $kept satırın çizim kipi korundu${if (area.map) " (harita düzeni)" else ""}")
+            if (kept > 0) onLog?.invoke("ek alan ${area.name}: $kept satırın çizim kipi korundu${if (map) " (harita düzeni)" else ""}")
         }
         noteObserved(candidate, area)
         state.rejectPending = false
@@ -2547,7 +2576,9 @@ class RegionWatcher(
             if (started != session) throw CancellationException()
             // Yalnız özel adlardan oluşan yazı ("JASON & LUCIA") çevrilmez (#859).
             if (ScreenTranslation.keepsNames(paragraph)) paragraph
-            else packLookup?.invoke(IconText.plain(paragraph))?.text
+            // Tuş çubuğu (#1606) paketten önce sözlükten: paket aynı sözcüğü diyalogdan çevirmiş olabilir ("SCRUB" → "Ezik...").
+            else (if (translatesUiCommands) UiCommands.translate(paragraph) else null)
+                ?: packLookup?.invoke(IconText.plain(paragraph))?.text
                 ?: if (skipsTurkish && TurkishText.looksTurkish(paragraph)) paragraph
                 else if (StrayWord.isStray(paragraph)) paragraph
                 // Yazı tanımanın bozduğu parça motora gitmez; aslı kalır (gösterilmez), sonraki okuma yeniden denenir (#1293).
@@ -2665,6 +2696,7 @@ class RegionWatcher(
         states.clear()
         synchronized(steadiness) { steadiness.clear() }
         synchronized(rowPaints) { rowPaints.clear() }
+        mapTextAt = null
         if (anyShown) sender.clearRegions()
     }
 }

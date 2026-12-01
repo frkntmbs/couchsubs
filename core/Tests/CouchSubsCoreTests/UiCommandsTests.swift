@@ -13,7 +13,9 @@ final class UiCommandsTests: XCTestCase {
         let translateLabel: [Case]
         let translateLabelLoosely: [Case]
         let withoutKeyGlyph: [Case]
+        let isMapScreen: [MapCase]
     }
+    private struct MapCase: Decodable { let paragraphs: [String]; let expected: Bool }
 
     func testSharedCasesMatchWindowsAndAndroid() throws {
         let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("ui-commands.json")
@@ -27,6 +29,11 @@ final class UiCommandsTests: XCTestCase {
         for (name, cases, function) in checks {
             XCTAssertGreaterThanOrEqual(cases.count, 5, name)
             for item in cases { XCTAssertEqual(function(item.text), item.expected, "\(name)(\"\(item.text)\")") }
+        }
+        // Kendi ek alanda harita (#1385): okunan yazı haritanın yazısıysa ikiz kutu çizilmez.
+        XCTAssertGreaterThanOrEqual(vectors.isMapScreen.count, 5)
+        for item in vectors.isMapScreen {
+            XCTAssertEqual(UiCommands.isMapScreen(item.paragraphs), item.expected, "isMapScreen(\(item.paragraphs))")
         }
     }
 }

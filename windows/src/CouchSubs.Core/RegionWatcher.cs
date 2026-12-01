@@ -1085,13 +1085,15 @@ public sealed partial class RegionWatcher
         var paintBegun = System.Diagnostics.Stopwatch.GetTimestamp();
         var made = MakeCandidate(reading, area.Region, image, SplitsMenuRows(Game?.Invoke()), auto: area.Auto, menu: area.Menu,
                                  styled: true, kind: ScreenTextKinds.Of(area), screen: frame, beside: WritesBeside);
+        // Harita düzeninde ikiz kutu yok; kullanıcının kendi alanında da (#1385): harita, okunan yazıdan anlaşılır (MapText).
+        var map = area.Map || (!area.Auto && MapText(made.Paragraphs));
         if (made.Blocks is { } blocks)
         {
             IReadOnlyList<Block> steady;
-            lock (rowPaints) steady = SteadyPaints(blocks, [.. BlockTexts(made).Select(row => row.Text)], rowPaints, area.Map, !WritesBeside);
+            lock (rowPaints) steady = SteadyPaints(blocks, [.. BlockTexts(made).Select(row => row.Text)], rowPaints, map, !WritesBeside);
             var kept = blocks.Zip(steady).Count(pair => pair.First.Paint?.Mode != pair.Second.Paint?.Mode);
             made = made with { Blocks = steady };
-            if (kept > 0) Log?.Invoke($"ek alan {area.Name}: {kept} satırın çizim kipi korundu{(area.Map ? " (harita düzeni)" : "")}");
+            if (kept > 0) Log?.Invoke($"ek alan {area.Name}: {kept} satırın çizim kipi korundu{(map ? " (harita düzeni)" : "")}");
         }
         Timing.Add(StagePaint, System.Diagnostics.Stopwatch.GetElapsedTime(paintBegun));
         return made;
@@ -2292,6 +2294,32 @@ public sealed partial class RegionWatcher
     /// <summary>Satır bundan fazla yana kaydıysa (kareye oranla) eski yanına yazma/ikiz ölçüleri taşınmaz, satır örtülür.</summary>
     internal const double RowPaintShift = 0.02;
 
+    /// <summary>Haritanın yazısı okunduktan sonra kendi alanlar bu kadar süre harita sayılır (<see cref="MapText"/>; ms).</summary>
+    internal const long MapTextHoldMs = 3000;
+
+    /// <summary>Bir alanın haritanın yazısını son okuduğu an (<see cref="MapText"/>).</summary>
+    private long? mapTextAt;
+
+    /// <summary>
+    /// Kullanıcının kendi alanında harita (#1385): okunan yazı haritanın yazısıysa (<see cref="UiCommands.IsMapScreen"/>) ya
+    /// da son <see cref="MapTextHoldMs"/> içinde bir alan haritanın yazısını okuduysa true; ikiz kutu çizilmez, satırın yeri
+    /// örtülür. Otomatik alanın harita düzenini (<see cref="WatchedArea.Map"/>) bulan dedektör kendi alanlar için yok
+    /// (otomatik ekran yazısı kapalıyken hiç çalışmıyor). Mac/iPhone (mapText) ve Android (mapText) aynı.
+    /// </summary>
+    internal bool MapText(IEnumerable<string> paragraphs)
+    {
+        var time = now();
+        lock (rowPaints)
+        {
+            if (UiCommands.IsMapScreen(paragraphs))
+            {
+                mapTextAt = time;
+                return true;
+            }
+            return mapTextAt is { } at && time - at <= MapTextHoldMs;
+        }
+    }
+
     /// <summary>
     /// Satır başına sabit çizim kipi (#1365 beta.105, #1364'ün satır farkının devamı): kip her okumada boş alana bakılarak
     /// yeniden seçiliyordu; aynı satır art arda okumalarda örtü, yan ya da ikiz oluyordu (bir oturumda 237 yan, 139 örtü,
@@ -2588,7 +2616,9 @@ public sealed partial class RegionWatcher
             // Yalnız özel adlardan oluşan yazı ("JASON & LUCIA") çevrilmez (#859).
             (ScreenTranslation.KeepsNames(paragraph) ? paragraph : null)
             ?? (labelsFirst && TranslatesUiCommands ? UiCommands.TranslateLabel(IconText.Plain(paragraph)) : null)
-            ?? PackLookup?.Invoke(IconText.Plain(paragraph))?.Text ?? (TranslatesUiCommands ? UiCommands.Translate(paragraph) : null))];
+            // Tuş çubuğu (#1606) paketten önce sözlükten: paket aynı sözcüğü diyalogdan çevirmiş olabilir ("SCRUB" → "Ezik...").
+            ?? (TranslatesUiCommands ? UiCommands.Translate(paragraph) : null)
+            ?? PackLookup?.Invoke(IconText.Plain(paragraph))?.Text)];
         var readyCount = result.Count(text => text is not null);
         // Zaten Türkçe olan parça (Türkçe harfleri düzleşmiş okunan PS5 menüsü de: "Bos alan", #1443) çevrilmez: aslı kalır,
         // tümü öyleyse kutu gösterilmez. Tek başına okunmuş anlamsız kırıntı ("ORY)", "gund") da motora gitmez.
@@ -2785,7 +2815,11 @@ public sealed partial class RegionWatcher
             worldText.Clear();
             autoSeen.Clear();
         }
-        lock (rowPaints) rowPaints.Clear();
+        lock (rowPaints)
+        {
+            rowPaints.Clear();
+            mapTextAt = null;
+        }
         lock (observedBlocks)
         {
             observedBlocks.Clear();
